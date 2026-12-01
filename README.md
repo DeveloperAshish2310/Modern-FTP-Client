@@ -15,6 +15,7 @@ A modern, feature-rich FTP/SFTP/FTPS client for Android built with Flutter.
 - **Command Triggers** — Save commands per server and run them with one tap
 - **Server Tools** — Manage Docker containers, processes, systemd services, and reboot/shut down
 - **Resumable Downloads** — Interrupted SFTP downloads continue automatically
+- **Backup & Restore** — Export servers, passwords, SSH keys and triggers to an encrypted file and import them on another device
 - **App Lock** — PIN, password, or biometric authentication
 - **Theming** — Dark/Light modes with customizable accent colors
 - **Animated UI** — Smooth page transitions, fade-in animations, and loading skeletons
@@ -167,7 +168,7 @@ lib/
 
 ## Version
 
-**1.1.1** — SSH key fix for transfers, large-file viewer, line wrap toggle. See [CHANGELOG.md](CHANGELOG.md).
+**1.2.0** — Encrypted export/import of connections. See [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 

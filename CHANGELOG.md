@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.0] - 2026-12-01
+
+### Added
+- Export connections (Settings → Backup): servers, passwords, SSH keys and triggers saved to a file encrypted with your password (AES-256-GCM)
+- Import connections from a backup file; servers you already have are skipped, so nothing is duplicated or overwritten
+- Option to export without passwords and keys as a plain file
+
 ## [1.1.1] - 2026-11-16
 
 ### Fixed

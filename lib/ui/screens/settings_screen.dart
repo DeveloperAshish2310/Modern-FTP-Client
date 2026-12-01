@@ -4,6 +4,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:local_auth/local_auth.dart';
 import '../../providers/theme_provider.dart';
 import '../../core/constants/app_constants.dart';
+import '../widgets/backup_dialogs.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
@@ -219,6 +220,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
           ),
 
+          // ============ BACKUP ============
+          _sectionHeader('Backup'),
+          ListTile(
+            leading: const Icon(Icons.upload_file),
+            title: const Text('Export connections'),
+            subtitle: const Text(
+              'Save servers, passwords, keys and triggers to an encrypted file',
+            ),
+            onTap: () => exportConnections(context),
+          ),
+          ListTile(
+            leading: const Icon(Icons.download),
+            title: const Text('Import connections'),
+            subtitle: const Text('Restore from a backup file'),
+            onTap: () => importConnections(context),
+          ),
+
           // ============ ABOUT ============
           _sectionHeader('About'),
           ListTile(
@@ -229,7 +247,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ListTile(
             leading: const Icon(Icons.code),
             title: const Text('Version'),
-            subtitle: const Text('1.1.1'),
+            subtitle: const Text('1.2.0'),
           ),
         ],
       ),
@@ -408,7 +426,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              'Version 1.1.1',
+              'Version 1.2.0',
               style: TextStyle(
                 color: Theme.of(context).colorScheme.primary,
                 fontWeight: FontWeight.w600,
