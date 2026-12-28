@@ -10,6 +10,7 @@ import 'package:flutter/material.dart';
 import 'package:xterm/xterm.dart';
 import '../../models/connection_model.dart';
 import '../../services/ssh_service.dart';
+import '../tour/app_tour.dart';
 
 class TerminalScreen extends StatefulWidget {
   final ConnectionModel connection;
@@ -29,6 +30,11 @@ class _TerminalScreenState extends State<TerminalScreen> {
   bool _closed = false;
   bool _ctrl = false;
   bool _alt = false;
+
+  // Guided tour targets
+  final GlobalKey _extraKeysKey = GlobalKey();
+  final GlobalKey _helpKey = GlobalKey();
+  bool _tourRequested = false;
 
   @override
   void initState() {
@@ -67,6 +73,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
       session.resizeTerminal(_terminal.viewWidth, _terminal.viewHeight);
       if (!mounted) return;
       setState(() => _connecting = false);
+      _maybeStartTour();
 
       session.stdout
           .cast<List<int>>()
@@ -99,6 +106,84 @@ class _TerminalScreenState extends State<TerminalScreen> {
     _ssh.close();
     _terminal.write('\r\n');
     await _connect();
+  }
+
+  /// First-time tour, started once the shell is connected.
+  void _maybeStartTour() {
+    if (_tourRequested) return;
+    _tourRequested = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _closed) return;
+      _showTour(force: false);
+    });
+  }
+
+  Future<void> _showTour({required bool force}) async {
+    if (!force && await AppTour.isScreenDone('terminal')) return;
+    if (!mounted) return;
+    // Hide the keyboard so it does not cover the extra-keys row
+    FocusManager.instance.primaryFocus?.unfocus();
+    await ScreenTour.maybeShow(
+      context: context,
+      screenId: 'terminal',
+      stepsBuilder: _tourSteps,
+      force: force,
+    );
+  }
+
+  List<AppTourStep> _tourSteps() {
+    return [
+      AppTourStep(
+        title: 'SSH Terminal',
+        text:
+            'This is a real command line on your server '
+            '(${widget.connection.username}@${widget.connection.host}). '
+            'Everything you type runs on the server, not on your phone.',
+        icon: Icons.terminal,
+      ),
+      // The terminal fills the screen, so this card is centered over it
+      const AppTourStep(
+        title: 'Type commands here',
+        text:
+            'Tap the dark terminal area to open the keyboard, type a command '
+            '(for example ls or top) and press Enter. Long-press to select '
+            'text and copy it. Programs like top, nano and vim work too.',
+        icon: Icons.keyboard,
+      ),
+      AppTourStep(
+        key: _extraKeysKey,
+        title: 'Extra keys',
+        text:
+            'Keys that phone keyboards do not have: Esc, Tab (auto-complete '
+            'names), arrows (↑ ↓ = previous commands), symbols like | / ~, '
+            'and Home, End, PgUp, PgDn. Swipe the row left to see more.',
+        icon: Icons.keyboard_alt_outlined,
+        align: ContentAlign.top,
+      ),
+      AppTourStep(
+        key: _extraKeysKey,
+        title: 'Ctrl and Alt',
+        text:
+            'Tap Ctrl (it turns colored), then a letter. Ctrl + C stops the '
+            'running command. Ctrl + D logs out. Ctrl + L clears the screen. '
+            'Alt works the same way.',
+        icon: Icons.keyboard_command_key,
+        align: ContentAlign.top,
+      ),
+      const AppTourStep(
+        title: 'Reconnect and close',
+        text:
+            'If the connection is lost, a Reconnect button appears at the '
+            'top. Tap back to close the terminal - the session ends.',
+        icon: Icons.refresh,
+      ),
+      AppTourStep(
+        key: _helpKey,
+        title: 'Help any time',
+        text: 'Tap ? to see this guide again.',
+        icon: Icons.help_outline,
+      ),
+    ];
   }
 
   @override
@@ -135,6 +220,10 @@ class _TerminalScreenState extends State<TerminalScreen> {
           ],
         ),
         actions: [
+          KeyedSubtree(
+            key: _helpKey,
+            child: TourHelpButton(onPressed: () => _showTour(force: true)),
+          ),
           if (_closed)
             IconButton(
               icon: const Icon(Icons.refresh),
@@ -164,6 +253,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
               ),
             ),
             _ExtraKeys(
+              key: _extraKeysKey,
               ctrl: _ctrl,
               alt: _alt,
               onCtrl: () => setState(() => _ctrl = !_ctrl),
@@ -214,6 +304,7 @@ class _ExtraKeys extends StatelessWidget {
   final ValueChanged<String> onText;
 
   const _ExtraKeys({
+    super.key,
     required this.ctrl,
     required this.alt,
     required this.onCtrl,

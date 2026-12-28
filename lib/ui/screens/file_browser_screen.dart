@@ -6,17 +6,19 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:path_provider/path_provider.dart';
-import 'package:permission_handler/permission_handler.dart';
 import '../../models/connection_model.dart';
 import '../../models/file_item_model.dart';
 import '../../models/transfer_model.dart';
 import '../../providers/connection_provider.dart';
+import '../../services/archive_extractor.dart';
 import '../../services/connection_manager.dart';
 import '../../services/transfer_service.dart';
 import '../../core/database/database_helper.dart';
+import '../../core/utils/permission_helper.dart';
 import '../../core/utils/page_transitions.dart';
 import 'transfer_manager_screen.dart';
 import 'text_editor_screen.dart';
+import '../tour/app_tour.dart';
 
 /// Clipboard action for copy/move operations
 enum _ClipboardAction { copy, move }
@@ -121,6 +123,18 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
   // Search
   String _searchQuery = '';
 
+  // ---- First-time guided tour ----
+  final GlobalKey _tourBackKey = GlobalKey();
+  final GlobalKey _tourSearchKey = GlobalKey();
+  final GlobalKey _tourRefreshKey = GlobalKey();
+  final GlobalKey _tourTransfersKey = GlobalKey();
+  final GlobalKey _tourMenuKey = GlobalKey();
+  final GlobalKey _tourBreadcrumbKey = GlobalKey();
+  final GlobalKey _tourFirstRowKey = GlobalKey();
+  final GlobalKey _tourFirstRowMenuKey = GlobalKey();
+  final GlobalKey _tourFabKey = GlobalKey();
+  bool _tourScheduled = false;
+
   // Hidden (dot) files, persisted across sessions
   static const _showHiddenKey = 'show_hidden_files';
   bool _showHidden = true;
@@ -156,10 +170,31 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
     super.initState();
     _loadHiddenPref();
     _connect();
+    _lifecycle = AppLifecycleListener(
+      onHide: () => _backgroundedAt = DateTime.now(),
+      onShow: _onReturnFromBackground,
+    );
+  }
+
+  // When the app comes back after a while, the server has often dropped the
+  // connection. Refresh the folder right away so ConnectionManager's health
+  // check reconnects now, instead of on the user's next tap.
+  AppLifecycleListener? _lifecycle;
+  DateTime? _backgroundedAt;
+
+  void _onReturnFromBackground() {
+    final since = _backgroundedAt;
+    _backgroundedAt = null;
+    if (since == null || !mounted) return;
+    if (DateTime.now().difference(since) < const Duration(seconds: 10)) return;
+    if (_isConnecting || _isLoading || _errorMessage != null) return;
+    _invalidateCache(_currentPath);
+    _loadDirectory(_currentPath);
   }
 
   @override
   void dispose() {
+    _lifecycle?.dispose();
     _connectionManager.disconnect();
     super.dispose();
   }
@@ -249,6 +284,7 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
         _isConnecting = false;
         _isLoading = false;
       });
+      _scheduleTour();
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -258,6 +294,161 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
             'Failed to list directory: ${e.toString().replaceAll('Exception: ', '')}';
       });
     }
+  }
+
+  // ===================== GUIDED TOUR =====================
+
+  /// Shows the file browser tour once, after the first folder listing
+  /// has loaded (never while connecting, loading or showing an error).
+  void _scheduleTour() {
+    if (_tourScheduled) return;
+    _tourScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) => _showTour());
+  }
+
+  void _showTour({bool force = false}) {
+    if (!mounted) return;
+    if (_isConnecting ||
+        _isLoading ||
+        _errorMessage != null ||
+        _isTransferring ||
+        _isSelectionMode) {
+      return;
+    }
+    ScreenTour.maybeShow(
+      context: context,
+      screenId: 'file_browser',
+      stepsBuilder: _tourSteps,
+      force: force,
+    );
+  }
+
+  List<AppTourStep> _tourSteps() {
+    final hasRow = _tourFirstRowKey.currentContext != null;
+    return [
+      const AppTourStep(
+        title: 'Your server files',
+        text:
+            'You are connected! This screen shows the files and folders on '
+            'your server. Let me show you how it works.',
+        icon: Icons.dns,
+      ),
+      AppTourStep(
+        key: _tourBackKey,
+        title: 'Go back',
+        text:
+            'Go back to the previous folder. In the first folder, this '
+            'closes the connection and returns to your server list. '
+            'The phone back button works the same way.',
+        icon: Icons.arrow_back,
+        shape: ShapeLightFocus.Circle,
+      ),
+      AppTourStep(
+        key: _tourSearchKey,
+        title: 'Search',
+        text: 'Find a file or folder in this folder by typing its name.',
+        icon: Icons.search,
+        shape: ShapeLightFocus.Circle,
+      ),
+      AppTourStep(
+        key: _tourRefreshKey,
+        title: 'Refresh',
+        text:
+            'Load the folder again to see the newest files. You can also '
+            'pull the list down to refresh.',
+        icon: Icons.refresh,
+        shape: ShapeLightFocus.Circle,
+      ),
+      AppTourStep(
+        key: _tourTransfersKey,
+        title: 'Transfers',
+        text:
+            'See your downloads and their progress. Downloads keep going '
+            'even when you leave this screen.',
+        icon: Icons.swap_vert,
+        shape: ShapeLightFocus.Circle,
+      ),
+      AppTourStep(
+        key: _tourMenuKey,
+        title: 'More options',
+        text:
+            'Create a New Folder or New File, Select many items, Sort the '
+            'list (name, size, date, type), Show or hide hidden files '
+            '(names starting with a dot), and Disconnect from the server.',
+        icon: Icons.more_vert,
+        shape: ShapeLightFocus.Circle,
+      ),
+      AppTourStep(
+        key: _tourBreadcrumbKey,
+        title: 'Where you are',
+        text:
+            'This bar shows the current folder path. Tap the home icon or '
+            'any folder name to jump straight to it.',
+        icon: Icons.route,
+      ),
+      if (hasRow) ...[
+        AppTourStep(
+          key: _tourFirstRowKey,
+          title: 'Open folders and files',
+          text:
+              'Tap a folder to open it. Tap a text file to open it in the '
+              'editor. Tap any other file to see its details.',
+          icon: Icons.folder_open,
+        ),
+        AppTourStep(
+          key: _tourFirstRowMenuKey,
+          title: 'File actions',
+          text:
+              'Tap ⋮ (or long-press a row) for all actions: Download to '
+              'your phone, Edit in Editor for text files, Extract here for '
+              '.zip files, Copy, Move, Rename, Details and Delete.',
+          icon: Icons.touch_app,
+          shape: ShapeLightFocus.Circle,
+        ),
+        AppTourStep(
+          key: _tourFirstRowKey,
+          title: 'Select many files',
+          text:
+              'Choose "Select" in the actions (or "Select Items" in the top '
+              'menu) to tick many files. Then you can Download, Copy, Move '
+              'or Delete them all together.',
+          icon: Icons.checklist,
+        ),
+      ] else
+        const AppTourStep(
+          title: 'Working with files',
+          text:
+              'This folder is empty. When it has files: tap a folder to '
+              'open it, and tap ⋮ or long-press a file to Download, Edit, '
+              'Extract a .zip, Copy, Move, Rename or Delete it.',
+          icon: Icons.touch_app,
+        ),
+      const AppTourStep(
+        title: 'Copy & move, then paste',
+        text:
+            'After you Copy or Move something, open the folder where you '
+            'want it and tap "PASTE HERE" in the bar at the top (or Paste '
+            'in the ⋮ menu).',
+        icon: Icons.content_paste,
+      ),
+      AppTourStep(
+        key: _tourFabKey,
+        title: 'Upload from your phone',
+        text:
+            'Tap here to pick files from your phone and upload them into '
+            'this folder.',
+        icon: Icons.upload_file,
+        align: ContentAlign.top,
+        shape: ShapeLightFocus.Circle,
+      ),
+      const AppTourStep(
+        title: "You're ready!",
+        text:
+            'That\'s it. Tap the ? icon at the top any time to see this '
+            'guide again.',
+        icon: Icons.check_circle_outline,
+      ),
+    ];
   }
 
   void _navigateTo(String path) {
@@ -393,30 +584,9 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
       _files.where((f) => _selectedPaths.contains(f.path)).toList();
 
   // --- Storage permission helper ---
-  Future<bool> _ensureStoragePermission() async {
-    if (!Platform.isAndroid) return true;
-
-    var status = await Permission.manageExternalStorage.status;
-    if (status.isGranted) return true;
-
-    status = await Permission.manageExternalStorage.request();
-    if (status.isGranted) return true;
-
-    // Fallback to regular storage permission
-    status = await Permission.storage.request();
-    if (status.isGranted) return true;
-
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text(
-            'Storage permission is required. Please grant it in Settings.',
-          ),
-        ),
-      );
-    }
-    return false;
-  }
+  /// Only Android 10 and older need a permission to save into Download/
+  Future<bool> _ensureStoragePermission() =>
+      PermissionHelper.requestStoragePermission(context);
 
   // --- Overwrite prompt ---
   Future<bool> _askOverwrite(String fileName) async {
@@ -622,7 +792,7 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
 
     try {
       final downloadDir = await _getDownloadDir();
-      final localPath = '${downloadDir.path}/${file.name}';
+      var localPath = '${downloadDir.path}/${file.name}';
 
       // Check if local file already exists
       final localFile = File(localPath);
@@ -631,6 +801,8 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
         final overwrite = await _askOverwrite(file.name);
         if (!overwrite) return;
       }
+      // A file we don't own can't be overwritten: save beside it instead
+      localPath = await PermissionHelper.writablePath(localPath);
 
       // Start background download via TransferService
       final transferService = TransferService();
@@ -638,7 +810,7 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
         connection: widget.connection,
         remotePath: file.path,
         localPath: localPath,
-        fileName: file.name,
+        fileName: localPath.split('/').last,
         fileSize: file.size,
       );
 
@@ -687,7 +859,7 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
     int skipped = 0;
 
     for (final file in files) {
-      final localPath = '${downloadDir.path}/${file.name}';
+      var localPath = '${downloadDir.path}/${file.name}';
 
       // Check if local file already exists
       final localFile = File(localPath);
@@ -699,12 +871,13 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
           continue;
         }
       }
+      localPath = await PermissionHelper.writablePath(localPath);
 
       await transferService.startDownload(
         connection: widget.connection,
         remotePath: file.path,
         localPath: localPath,
-        fileName: file.name,
+        fileName: localPath.split('/').last,
         fileSize: file.size,
       );
       queued++;
@@ -730,6 +903,28 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
     );
   }
 
+  /// Delete one file or a whole folder (with its contents).
+  /// Returns null on success, or a short readable reason on failure.
+  Future<String?> _deleteItem(FileItemModel file) async {
+    try {
+      if (file.isDirectory) {
+        await _connectionManager.deleteDirectoryRecursive(
+          file.path,
+          onDeleted: (n) {
+            if (mounted) {
+              setState(() => _transferStatus = 'Deleting... ($n removed)');
+            }
+          },
+        );
+        return null;
+      }
+      if (await _connectionManager.deleteFile(file.path)) return null;
+      return _connectionManager.deleteErrorReason();
+    } catch (e) {
+      return e.toString().replaceAll('Exception: ', '');
+    }
+  }
+
   // --- Delete Selected ---
   Future<void> _deleteSelected() async {
     final files = _selectedFiles;
@@ -739,7 +934,13 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Delete Selected'),
-        content: Text('Delete ${files.length} item(s)?'),
+        content: Text(
+          files.any((f) => f.isDirectory)
+              ? 'Delete ${files.length} item(s)?\n\nFolders are deleted '
+                    'together with everything inside them. This cannot be '
+                    'undone.'
+              : 'Delete ${files.length} item(s)?',
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
@@ -763,22 +964,15 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
 
     int deleted = 0;
     int failed = 0;
+    String? firstError;
 
     for (final file in files) {
-      try {
-        bool result;
-        if (file.isDirectory) {
-          result = await _connectionManager.deleteDirectory(file.path);
-        } else {
-          result = await _connectionManager.deleteFile(file.path);
-        }
-        if (result) {
-          deleted++;
-        } else {
-          failed++;
-        }
-      } catch (e) {
+      final error = await _deleteItem(file);
+      if (error == null) {
+        deleted++;
+      } else {
         failed++;
+        firstError ??= '${file.name}: $error';
       }
     }
 
@@ -788,8 +982,11 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
 
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
+        backgroundColor: failed > 0 ? Colors.red.shade700 : null,
+        duration: Duration(seconds: failed > 0 ? 6 : 3),
         content: Text(
-          'Deleted $deleted item(s)${failed > 0 ? ', $failed failed' : ''}',
+          'Deleted $deleted item(s)'
+          '${failed > 0 ? ', $failed failed\n$firstError' : ''}',
         ),
       ),
     );
@@ -1008,6 +1205,8 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
         floatingActionButton:
             (!_isConnecting && _errorMessage == null && !_isSelectionMode)
             ? FloatingActionButton(
+                key: _tourFabKey,
+                tooltip: 'Upload files',
                 onPressed: _uploadFiles,
                 child: const Icon(Icons.upload_file),
               )
@@ -1020,6 +1219,7 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
     return AppBar(
       title: Text(widget.connection.name),
       leading: IconButton(
+        key: _tourBackKey,
         icon: const Icon(Icons.arrow_back),
         onPressed: () async {
           if (_pathHistory.length > 1) {
@@ -1033,6 +1233,7 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
       actions: [
         if (!_isConnecting && _errorMessage == null) ...[
           IconButton(
+            key: _tourSearchKey,
             icon: Icon(_isSearching ? Icons.search_off : Icons.search),
             onPressed: () => setState(() {
               _isSearching = !_isSearching;
@@ -1043,10 +1244,12 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
             }),
           ),
           IconButton(
+            key: _tourRefreshKey,
             icon: const Icon(Icons.refresh),
             onPressed: () => _loadDirectory(_currentPath),
           ),
           IconButton(
+            key: _tourTransfersKey,
             icon: const Icon(Icons.swap_vert),
             tooltip: 'Transfers',
             onPressed: () => Navigator.push(
@@ -1054,7 +1257,9 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
               SlidePageRoute(page: const TransferManagerScreen()),
             ),
           ),
+          TourHelpButton(onPressed: () => _showTour(force: true)),
           PopupMenuButton<String>(
+            key: _tourMenuKey,
             itemBuilder: (context) => [
               const PopupMenuItem(
                 value: 'new_folder',
@@ -1475,8 +1680,10 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
                   onRefresh: () => _loadDirectory(_currentPath),
                   child: ListView.builder(
                     itemCount: filteredFiles.length,
-                    itemBuilder: (context, index) =>
-                        _buildFileItem(filteredFiles[index]),
+                    itemBuilder: (context, index) => _buildFileItem(
+                      filteredFiles[index],
+                      isFirst: index == 0,
+                    ),
                   ),
                 ),
         ),
@@ -1488,6 +1695,7 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
     final parts = _currentPath.split('/').where((p) => p.isNotEmpty).toList();
 
     return Container(
+      key: _tourBreadcrumbKey,
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       width: double.infinity,
       child: SingleChildScrollView(
@@ -1553,10 +1761,11 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
     );
   }
 
-  Widget _buildFileItem(FileItemModel file) {
+  Widget _buildFileItem(FileItemModel file, {bool isFirst = false}) {
     final isSelected = _selectedPaths.contains(file.path);
 
     return InkWell(
+      key: isFirst ? _tourFirstRowKey : null,
       onTap: () {
         if (_isSelectionMode) {
           _toggleSelection(file);
@@ -1633,6 +1842,7 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
             // 3-dot menu (not in selection mode)
             if (!_isSelectionMode)
               IconButton(
+                key: isFirst ? _tourFirstRowMenuKey : null,
                 icon: const Icon(Icons.more_vert, size: 20),
                 onPressed: () => _showFileActions(file),
               ),
@@ -1701,6 +1911,16 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
                           onTap: () {
                             Navigator.pop(ctx);
                             _downloadFile(file);
+                          },
+                        ),
+                      if (!file.isDirectory &&
+                          file.name.toLowerCase().endsWith('.zip'))
+                        ListTile(
+                          leading: const Icon(Icons.unarchive),
+                          title: const Text('Extract here'),
+                          onTap: () {
+                            Navigator.pop(ctx);
+                            _showExtractDialog(file);
                           },
                         ),
                       if (!file.isDirectory && isTextFile(file.name))
@@ -1773,6 +1993,187 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
         ),
       ),
     );
+  }
+
+  // ===================== EXTRACT ZIP =====================
+
+  void _showExtractDialog(FileItemModel file) {
+    final baseName = file.name.substring(0, file.name.length - '.zip'.length);
+    final controller = TextEditingController(
+      text: baseName.isEmpty ? 'extracted' : baseName,
+    );
+    var overwrite = false;
+    showDialog(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          title: const Text('Extract archive'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              TextField(
+                controller: controller,
+                autofocus: true,
+                decoration: const InputDecoration(
+                  labelText: 'Destination folder',
+                  helperText: 'Created in the current folder',
+                ),
+              ),
+              const SizedBox(height: 8),
+              CheckboxListTile(
+                value: overwrite,
+                contentPadding: EdgeInsets.zero,
+                controlAffinity: ListTileControlAffinity.leading,
+                title: const Text('Overwrite existing files'),
+                onChanged: (v) => setDialogState(() => overwrite = v ?? false),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              onPressed: () {
+                final name = controller.text.trim();
+                // A single folder name: no separators or dot-only names
+                if (name.isEmpty ||
+                    name.contains('/') ||
+                    name.contains('\\') ||
+                    name == '.' ||
+                    name == '..') {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Enter a valid folder name')),
+                  );
+                  return;
+                }
+                Navigator.pop(context);
+                _extractArchive(file, name, overwrite);
+              },
+              child: const Text('Extract'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _extractArchive(
+    FileItemModel file,
+    String folderName,
+    bool overwrite,
+  ) async {
+    final extractor = ArchiveExtractor(
+      manager: _connectionManager,
+      connection: widget.connection,
+    );
+    final progress = ValueNotifier<ExtractProgress>(
+      const ExtractProgress(ExtractPhase.server),
+    );
+    final destDir = joinRemotePath(_currentPath, folderName);
+
+    // Non-dismissible progress dialog; closed below once extraction ends
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) => PopScope(
+        canPop: false,
+        child: AlertDialog(
+          title: const Text('Extracting'),
+          content: ValueListenableBuilder<ExtractProgress>(
+            valueListenable: progress,
+            builder: (context, p, _) {
+              String label;
+              double? value;
+              switch (p.phase) {
+                case ExtractPhase.server:
+                  label = 'Extracting on server…';
+                case ExtractPhase.downloading:
+                  label = p.total > 0
+                      ? 'Downloading archive… '
+                          '${_formatBytes(p.done)} / ${_formatBytes(p.total)}'
+                      : 'Downloading archive…';
+                  if (p.total > 0) value = p.done / p.total;
+                case ExtractPhase.unpacking:
+                  label = 'Unpacking…';
+                case ExtractPhase.uploading:
+                  label = 'Extracting… ${p.done}/${p.total}';
+                  if (p.total > 0) value = p.done / p.total;
+              }
+              return Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(file.name, overflow: TextOverflow.ellipsis),
+                  const SizedBox(height: 16),
+                  LinearProgressIndicator(value: value),
+                  const SizedBox(height: 12),
+                  Text(label),
+                ],
+              );
+            },
+          ),
+          actions: [
+            TextButton(
+              onPressed: extractor.cancel,
+              child: const Text('Cancel'),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    ExtractResult result;
+    try {
+      result = await extractor.extract(
+        zipPath: file.path,
+        destDir: destDir,
+        overwrite: overwrite,
+        onProgress: (p) => progress.value = p,
+      );
+    } catch (e) {
+      result = ExtractResult(
+        success: false,
+        error: e.toString().replaceAll('Exception: ', ''),
+      );
+    }
+
+    if (!mounted) return;
+    Navigator.of(context, rootNavigator: true).pop();
+    progress.dispose();
+
+    final parts = <String>[];
+    if (result.extracted != null && result.extracted! > 0) {
+      parts.add('${result.extracted} extracted');
+    }
+    if (result.skipped > 0) parts.add('${result.skipped} skipped');
+    if (result.failed > 0) parts.add('${result.failed} failed');
+    final counts = parts.isEmpty ? '' : ' (${parts.join(', ')})';
+
+    final String message;
+    if (result.cancelled) {
+      message = 'Extraction cancelled$counts';
+    } else if (result.success) {
+      message = 'Extracted to $folderName$counts';
+    } else {
+      message = 'Extraction failed$counts'
+          '${result.error != null ? ': ${result.error}' : ''}';
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        backgroundColor: result.success ? null : Colors.red,
+      ),
+    );
+
+    // Folder entries are cached under their listing path, which is
+    // '$_currentPath/name' (so '//name' at root), not always destDir
+    _invalidateCache(destDir);
+    _invalidateCache('$_currentPath/$folderName');
+    _invalidateCache();
+    _loadDirectory(_currentPath);
   }
 
   // ===================== DIALOGS =====================
@@ -1963,8 +2364,13 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
     showDialog(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Delete'),
-        content: Text('Are you sure you want to delete "${file.name}"?'),
+        title: Text(file.isDirectory ? 'Delete folder' : 'Delete'),
+        content: Text(
+          file.isDirectory
+              ? 'Delete the folder "${file.name}" and everything inside it?'
+                    '\n\nThis cannot be undone.'
+              : 'Are you sure you want to delete "${file.name}"?',
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context),
@@ -1973,19 +2379,31 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
           TextButton(
             onPressed: () async {
               Navigator.pop(context);
-              bool result;
               if (file.isDirectory) {
-                result = await _connectionManager.deleteDirectory(file.path);
-              } else {
-                result = await _connectionManager.deleteFile(file.path);
+                setState(() {
+                  _isTransferring = true;
+                  _transferStatus = 'Deleting ${file.name}...';
+                });
               }
-              if (result && mounted) {
+              final error = await _deleteItem(file);
+              if (!mounted) return;
+              if (file.isDirectory) setState(() => _isTransferring = false);
+              if (error == null) {
                 _invalidateCache();
                 _loadDirectory(_currentPath);
-              } else if (mounted) {
+              } else {
                 ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('Failed to delete')),
+                  SnackBar(
+                    backgroundColor: Colors.red.shade700,
+                    duration: const Duration(seconds: 6),
+                    content: Text('Could not delete "${file.name}": $error'),
+                  ),
                 );
+                // Part of a folder may already be gone; show what is left.
+                if (file.isDirectory) {
+                  _invalidateCache();
+                  _loadDirectory(_currentPath);
+                }
               }
             },
             style: TextButton.styleFrom(foregroundColor: Colors.red),

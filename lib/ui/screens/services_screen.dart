@@ -7,6 +7,7 @@ import '../../models/connection_model.dart';
 import '../../services/ssh_service.dart';
 import '../widgets/server_widgets.dart';
 import '../widgets/trigger_widgets.dart';
+import '../tour/app_tour.dart';
 
 class _Service {
   final String unit;
@@ -42,6 +43,14 @@ class _ServicesScreenState extends State<ServicesScreen> {
   List<_Service> _services = [];
   _Filter _filter = _Filter.running;
   String _query = '';
+
+  // Guided tour targets
+  final GlobalKey _refreshKey = GlobalKey();
+  final GlobalKey _searchKey = GlobalKey();
+  final GlobalKey _filtersKey = GlobalKey();
+  final GlobalKey _firstServiceKey = GlobalKey();
+  final GlobalKey _statusKey = GlobalKey();
+  bool _tourScheduled = false;
 
   @override
   void initState() {
@@ -88,6 +97,10 @@ class _ServicesScreenState extends State<ServicesScreen> {
         _services = services;
         _loading = false;
       });
+      if (!_tourScheduled) {
+        _tourScheduled = true;
+        WidgetsBinding.instance.addPostFrameCallback((_) => _showTour());
+      }
     } catch (e) {
       _fail(
         Icons.cloud_off,
@@ -96,6 +109,72 @@ class _ServicesScreenState extends State<ServicesScreen> {
       );
     }
   }
+
+  void _showTour({bool force = false}) {
+    if (!mounted) return;
+    ScreenTour.maybeShow(
+      context: context,
+      screenId: 'services',
+      stepsBuilder: _tourSteps,
+      force: force,
+    );
+  }
+
+  List<AppTourStep> _tourSteps() => [
+    const AppTourStep(
+      title: 'Server services',
+      text:
+          'Services are programs that run in the background on your server, '
+          'like a web server, database or SSH. Here you can check and '
+          'control them.',
+      icon: Icons.settings_applications,
+    ),
+    AppTourStep(
+      key: _searchKey,
+      title: 'Search',
+      text: 'Type a name, for example "nginx" or "mysql", to find a service.',
+      icon: Icons.search,
+    ),
+    AppTourStep(
+      key: _filtersKey,
+      title: 'Filters',
+      text:
+          'Running = services working now. Failed = services that crashed '
+          '(check these first!). All = everything.',
+      icon: Icons.filter_list,
+    ),
+    AppTourStep(
+      key: _firstServiceKey,
+      title: 'A service',
+      text:
+          'Name and short description. The dot color shows its state: '
+          'green = running, red = failed, grey = stopped. Tap it to Start, '
+          'Stop, Restart, see Status or read Logs.',
+      icon: Icons.circle,
+    ),
+    AppTourStep(
+      key: _statusKey,
+      title: 'State',
+      text: 'The current state, like running, exited or dead.',
+      icon: Icons.info_outline,
+      shape: ShapeLightFocus.Circle,
+    ),
+    const AppTourStep(
+      title: 'Be careful',
+      text:
+          'Stopping or restarting a service can break websites or apps that '
+          'need it. Stopping "ssh" can lock you out! Changes need root, so '
+          'the app uses sudo with your saved password.',
+      icon: Icons.warning_amber,
+    ),
+    const AppTourStep(
+      title: 'All set!',
+      text:
+          'Use the refresh button or pull down to reload. Tap the ? button '
+          'any time to see this guide again.',
+      icon: Icons.check_circle,
+    ),
+  ];
 
   void _fail(IconData icon, String title, String message) {
     if (!mounted) return;
@@ -231,7 +310,9 @@ class _ServicesScreenState extends State<ServicesScreen> {
       appBar: AppBar(
         title: const Text('Services'),
         actions: [
+          TourHelpButton(onPressed: () => _showTour(force: true)),
           IconButton(
+            key: _refreshKey,
             icon: const Icon(Icons.refresh),
             onPressed: _loading ? null : _load,
           ),
@@ -245,6 +326,7 @@ class _ServicesScreenState extends State<ServicesScreen> {
                     Padding(
                       padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
                       child: TextField(
+                        key: _searchKey,
                         decoration: const InputDecoration(
                           hintText: 'Search services...',
                           prefixIcon: Icon(Icons.search),
@@ -256,6 +338,7 @@ class _ServicesScreenState extends State<ServicesScreen> {
                       scrollDirection: Axis.horizontal,
                       padding: const EdgeInsets.symmetric(horizontal: 16),
                       child: Row(
+                        key: _filtersKey,
                         children: [
                           for (final f in _Filter.values)
                             Padding(
@@ -282,7 +365,7 @@ class _ServicesScreenState extends State<ServicesScreen> {
                                 padding: const EdgeInsets.all(16),
                                 itemCount: visible.length,
                                 itemBuilder: (_, i) =>
-                                    _buildService(visible[i]),
+                                    _buildService(visible[i], first: i == 0),
                               ),
                             ),
                     ),
@@ -291,7 +374,7 @@ class _ServicesScreenState extends State<ServicesScreen> {
     );
   }
 
-  Widget _buildService(_Service s) {
+  Widget _buildService(_Service s, {bool first = false}) {
     final Color color = switch (s.active) {
       'active' => s.sub == 'running' ? Colors.green : Colors.blueGrey,
       'failed' => Colors.red,
@@ -299,6 +382,7 @@ class _ServicesScreenState extends State<ServicesScreen> {
       _ => Colors.grey,
     };
     return Card(
+      key: first ? _firstServiceKey : null,
       margin: const EdgeInsets.only(bottom: 6),
       child: ListTile(
         dense: true,
@@ -310,7 +394,7 @@ class _ServicesScreenState extends State<ServicesScreen> {
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
         ),
-        trailing: Text(s.sub, style: TextStyle(color: color)),
+        trailing: Text(key: first ? _statusKey : null, s.sub, style: TextStyle(color: color)),
       ),
     );
   }

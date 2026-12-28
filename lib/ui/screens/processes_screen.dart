@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import '../../models/connection_model.dart';
 import '../../services/ssh_service.dart';
 import '../widgets/server_widgets.dart';
+import '../tour/app_tour.dart';
 
 class _Process {
   final int pid;
@@ -46,6 +47,13 @@ class _ProcessesScreenState extends State<ProcessesScreen> {
   bool _sortByMemory = false;
   String _query = '';
   Timer? _timer;
+
+  // Guided tour targets
+  final GlobalKey _sortKey = GlobalKey();
+  final GlobalKey _searchKey = GlobalKey();
+  final GlobalKey _firstProcessKey = GlobalKey();
+  final GlobalKey _usageKey = GlobalKey();
+  bool _tourScheduled = false;
 
   @override
   void initState() {
@@ -118,6 +126,10 @@ class _ProcessesScreenState extends State<ProcessesScreen> {
         _loading = false;
         _problem = null;
       });
+      if (!_tourScheduled) {
+        _tourScheduled = true;
+        WidgetsBinding.instance.addPostFrameCallback((_) => _showTour());
+      }
     } catch (e) {
       if (!silent) {
         _fail(
@@ -130,6 +142,73 @@ class _ProcessesScreenState extends State<ProcessesScreen> {
       _refreshing = false;
     }
   }
+
+  void _showTour({bool force = false}) {
+    if (!mounted) return;
+    ScreenTour.maybeShow(
+      context: context,
+      screenId: 'processes',
+      stepsBuilder: _tourSteps,
+      force: force,
+    );
+  }
+
+  List<AppTourStep> _tourSteps() => [
+    const AppTourStep(
+      title: 'Running processes',
+      text:
+          'These are the programs running on your server, like Task Manager. '
+          'The list updates by itself every 5 seconds.',
+      icon: Icons.memory,
+    ),
+    AppTourStep(
+      key: _sortKey,
+      title: 'Sort',
+      text:
+          'Show the programs using the most CPU first, or the most memory '
+          'first.',
+      icon: Icons.sort,
+      shape: ShapeLightFocus.Circle,
+    ),
+    AppTourStep(
+      key: _searchKey,
+      title: 'Search',
+      text: 'Type a program name, a user name or a PID number to find it.',
+      icon: Icons.search,
+    ),
+    AppTourStep(
+      key: _firstProcessKey,
+      title: 'A process',
+      text:
+          'Program name, its PID (ID number) and the user who runs it. Tap '
+          'it to see details and the Kill buttons.',
+      icon: Icons.terminal,
+    ),
+    AppTourStep(
+      key: _usageKey,
+      title: 'CPU and memory',
+      text:
+          'CPU percent (green = low, orange = medium, red = high) and how '
+          'much memory it uses.',
+      icon: Icons.speed,
+      align: ContentAlign.bottom,
+    ),
+    const AppTourStep(
+      title: 'Be careful with Kill',
+      text:
+          'Killing a process stops it. Killing the wrong one (for example '
+          'sshd, a database or a web server) can break your server or cut '
+          'your connection. "Kill" asks the program to close nicely; '
+          '"Force kill" stops it at once. For other users\' processes the '
+          'app uses sudo with your saved password.',
+      icon: Icons.warning_amber,
+    ),
+    const AppTourStep(
+      title: 'All set!',
+      text: 'Tap the ? button any time to see this guide again.',
+      icon: Icons.check_circle,
+    ),
+  ];
 
   void _fail(IconData icon, String title, String message) {
     if (!mounted) return;
@@ -239,7 +318,9 @@ class _ProcessesScreenState extends State<ProcessesScreen> {
       appBar: AppBar(
         title: const Text('Processes'),
         actions: [
+          TourHelpButton(onPressed: () => _showTour(force: true)),
           PopupMenuButton<bool>(
+            key: _sortKey,
             icon: const Icon(Icons.sort),
             tooltip: 'Sort',
             itemBuilder: (_) => [
@@ -269,6 +350,7 @@ class _ProcessesScreenState extends State<ProcessesScreen> {
                     Padding(
                       padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
                       child: TextField(
+                        key: _searchKey,
                         decoration: const InputDecoration(
                           hintText: 'Search name, user or PID...',
                           prefixIcon: Icon(Icons.search),
@@ -280,7 +362,8 @@ class _ProcessesScreenState extends State<ProcessesScreen> {
                       child: ListView.builder(
                         padding: const EdgeInsets.symmetric(horizontal: 16),
                         itemCount: visible.length,
-                        itemBuilder: (_, i) => _buildProcess(visible[i]),
+                        itemBuilder: (_, i) =>
+                            _buildProcess(visible[i], first: i == 0),
                       ),
                     ),
                   ],
@@ -288,7 +371,7 @@ class _ProcessesScreenState extends State<ProcessesScreen> {
     );
   }
 
-  Widget _buildProcess(_Process p) {
+  Widget _buildProcess(_Process p, {bool first = false}) {
     final theme = Theme.of(context);
     final cpuColor = p.cpu >= 50
         ? Colors.red
@@ -297,6 +380,7 @@ class _ProcessesScreenState extends State<ProcessesScreen> {
         : Colors.green;
 
     return Card(
+      key: first ? _firstProcessKey : null,
       margin: const EdgeInsets.only(bottom: 6),
       child: ListTile(
         dense: true,
@@ -304,6 +388,7 @@ class _ProcessesScreenState extends State<ProcessesScreen> {
         title: Text(p.command, maxLines: 1, overflow: TextOverflow.ellipsis),
         subtitle: Text('PID ${p.pid} • ${p.user}'),
         trailing: Column(
+          key: first ? _usageKey : null,
           mainAxisAlignment: MainAxisAlignment.center,
           crossAxisAlignment: CrossAxisAlignment.end,
           children: [

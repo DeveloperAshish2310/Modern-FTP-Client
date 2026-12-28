@@ -7,6 +7,7 @@ import '../../models/connection_model.dart';
 import '../../services/ssh_service.dart';
 import '../widgets/server_widgets.dart';
 import '../widgets/trigger_widgets.dart';
+import '../tour/app_tour.dart';
 
 class _Container {
   final String id;
@@ -47,6 +48,13 @@ class _DockerScreenState extends State<DockerScreen> {
   /// The SSH user can't reach the Docker socket, so prefix with sudo
   bool _useSudo = false;
   String get _docker => _useSudo ? 'sudo docker' : 'docker';
+
+  // Guided tour targets
+  final GlobalKey _refreshKey = GlobalKey();
+  final GlobalKey _summaryKey = GlobalKey();
+  final GlobalKey _firstContainerKey = GlobalKey();
+  final GlobalKey _menuKey = GlobalKey();
+  bool _tourScheduled = false;
 
   @override
   void initState() {
@@ -127,6 +135,10 @@ class _DockerScreenState extends State<DockerScreen> {
         _containers = containers;
         _loading = false;
       });
+      if (!_tourScheduled) {
+        _tourScheduled = true;
+        WidgetsBinding.instance.addPostFrameCallback((_) => _showTour());
+      }
       _loadStats();
     } catch (e) {
       _fail(
@@ -158,6 +170,66 @@ class _DockerScreenState extends State<DockerScreen> {
       // Stats are optional; the list is still useful without them
     }
   }
+
+  void _showTour({bool force = false}) {
+    if (!mounted) return;
+    ScreenTour.maybeShow(
+      context: context,
+      screenId: 'docker',
+      stepsBuilder: _tourSteps,
+      force: force,
+    );
+  }
+
+  List<AppTourStep> _tourSteps() => [
+    const AppTourStep(
+      title: 'Docker containers',
+      text:
+          'Here you can see all Docker containers on this server and '
+          'start, stop or restart them.',
+      icon: Icons.inventory_2,
+    ),
+    AppTourStep(
+      key: _summaryKey,
+      title: 'Summary',
+      text:
+          'How many containers are running and how many exist in total. '
+          '"VIA SUDO" means the app uses sudo with your saved password.',
+      icon: Icons.info_outline,
+    ),
+    AppTourStep(
+      key: _firstContainerKey,
+      title: 'A container',
+      text:
+          'Name, image and status. Green = running, grey = stopped. For '
+          'running ones you also see CPU use and memory (they appear after '
+          'a few seconds). Tap the card to see live logs.',
+      icon: Icons.memory,
+    ),
+    AppTourStep(
+      key: _menuKey,
+      title: 'Actions',
+      text:
+          'Start, Stop, Restart or Logs. Be careful: stopping or restarting '
+          'interrupts anything that uses this container. The app asks you '
+          'first.',
+      icon: Icons.more_vert,
+      shape: ShapeLightFocus.Circle,
+    ),
+    AppTourStep(
+      key: _refreshKey,
+      title: 'Refresh',
+      text: 'Reload the list and the CPU / memory numbers. You can also pull '
+          'down on the list.',
+      icon: Icons.refresh,
+      shape: ShapeLightFocus.Circle,
+    ),
+    const AppTourStep(
+      title: 'All set!',
+      text: 'Tap the ? button any time to see this guide again.',
+      icon: Icons.check_circle,
+    ),
+  ];
 
   void _fail(IconData icon, String title, String message, {Color? color}) {
     if (!mounted) return;
@@ -209,7 +281,9 @@ class _DockerScreenState extends State<DockerScreen> {
       appBar: AppBar(
         title: const Text('Docker'),
         actions: [
+          TourHelpButton(onPressed: () => _showTour(force: true)),
           IconButton(
+            key: _refreshKey,
             icon: const Icon(Icons.refresh),
             onPressed: _loading ? null : _load,
           ),
@@ -231,19 +305,21 @@ class _DockerScreenState extends State<DockerScreen> {
                           padding: const EdgeInsets.all(16),
                           children: [
                             Text(
+                              key: _summaryKey,
                               '$running RUNNING • ${_containers.length} TOTAL'
                               '${_useSudo ? ' • VIA SUDO' : ''}',
                               style: Theme.of(context).textTheme.titleSmall,
                             ),
                             const SizedBox(height: 8),
-                            for (final c in _containers) _buildContainer(c),
+                            for (final (i, c) in _containers.indexed)
+                              _buildContainer(c, first: i == 0),
                           ],
                         ),
                       )),
     );
   }
 
-  Widget _buildContainer(_Container c) {
+  Widget _buildContainer(_Container c, {bool first = false}) {
     final Color color = switch (c.state) {
       'running' => Colors.green,
       'paused' || 'restarting' => Colors.orange,
@@ -253,6 +329,7 @@ class _DockerScreenState extends State<DockerScreen> {
     final stats = _stats[c.id];
 
     return Card(
+      key: first ? _firstContainerKey : null,
       margin: const EdgeInsets.only(bottom: 8),
       child: ListTile(
         onTap: () => _showLogs(c),
@@ -275,6 +352,7 @@ class _DockerScreenState extends State<DockerScreen> {
         ),
         isThreeLine: true,
         trailing: PopupMenuButton<String>(
+          key: first ? _menuKey : null,
           itemBuilder: (_) => [
             if (!c.running)
               const PopupMenuItem(value: 'start', child: Text('Start')),

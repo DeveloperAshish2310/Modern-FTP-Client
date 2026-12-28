@@ -2,9 +2,11 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:local_auth/local_auth.dart';
+import '../tour/app_tour.dart';
 import '../../providers/theme_provider.dart';
 import '../../core/constants/app_constants.dart';
 import '../widgets/backup_dialogs.dart';
+import '../../services/review_service.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
@@ -237,6 +239,25 @@ class _SettingsScreenState extends State<SettingsScreen> {
             onTap: () => importConnections(context),
           ),
 
+          // ============ SUPPORT ============
+          _sectionHeader('Support'),
+          ListTile(
+            leading: const Icon(Icons.star_rate_rounded, color: Colors.amber),
+            title: const Text('Rate us on Google Play'),
+            subtitle: const Text('Enjoying the app? Leave a rating or review'),
+            trailing: const Icon(Icons.open_in_new, size: 18),
+            // Explicit user tap → open the Play Store page directly. The
+            // in-app review sheet is quota-limited by Google and may silently
+            // show nothing, which feels broken from a button.
+            onTap: () => ReviewService.openStoreListing(),
+          ),
+          ListTile(
+            leading: const Icon(Icons.tour),
+            title: const Text('Replay app tour'),
+            subtitle: const Text('See how the app works and its features'),
+            onTap: _replayAppTour,
+          ),
+
           // ============ ABOUT ============
           _sectionHeader('About'),
           ListTile(
@@ -247,11 +268,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ListTile(
             leading: const Icon(Icons.code),
             title: const Text('Version'),
-            subtitle: const Text('1.2.0'),
+            subtitle: const Text('1.3.0'),
           ),
         ],
       ),
     );
+  }
+
+  /// Resets the tour flag and returns to the Dashboard, which shows the
+  /// tour again when `app_tour_done` is false.
+  Future<void> _replayAppTour() async {
+    await AppTour.resetAll(); // Dashboard + every screen's tour
+    if (!mounted) return;
+    Navigator.of(context).popUntil((route) => route.isFirst);
   }
 
   Widget _sectionHeader(String title) {
@@ -426,7 +455,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              'Version 1.2.0',
+              'Version 1.3.0',
               style: TextStyle(
                 color: Theme.of(context).colorScheme.primary,
                 fontWeight: FontWeight.w600,

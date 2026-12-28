@@ -21,22 +21,80 @@ class SFTPService {
   ConnectionModel? _connection;
   bool _isConnected = false;
 
-  bool get isConnected => _isConnected;
+  /// Upper bound for opening the SFTP subsystem channel after auth.
+  static const Duration _sftpOpenTimeout = Duration(seconds: 20);
+
+  /// How often a server-side copy probes the connection, and how long
+  /// each probe may take before the link is considered dead.
+  static const Duration _copyProbeInterval = Duration(seconds: 20);
+  static const Duration _copyProbeTimeout = Duration(seconds: 15);
+
+  /// True only while the SSH transport is really open. The flag alone is
+  /// not enough: it was set at connect time and never cleared when the
+  /// socket died (phone sleep, network switch), so callers kept issuing
+  /// requests on a dead client that never answered.
+  /// Why the last delete failed (raw error text), for user messages.
+  String? lastDeleteError;
+
+  bool get isConnected {
+    final client = _sshClient;
+    return _isConnected &&
+        client != null &&
+        !client.isClosed &&
+        _sftpClient != null;
+  }
+
   ConnectionModel? get connection => _connection;
 
   /// Connect to SFTP server (auth + handshake retry via [openSshClient])
   Future<bool> connect(ConnectionModel connection) async {
     try {
       _connection = connection;
-      _sshClient = await openSshClient(connection);
-      _sftpClient = await _sshClient!.sftp();
+      final client = await openSshClient(connection);
+      _sshClient = client;
+      // Flip to disconnected as soon as the transport closes (server
+      // hang-up, socket error, keep-alive failure) so the next operation
+      // reconnects instead of waiting on a dead channel.
+      client.done.then(
+        (_) => _onTransportClosed(client),
+        onError: (Object e) => _onTransportClosed(client, e),
+      );
+      _sftpClient = await client.sftp().timeout(
+        _sftpOpenTimeout,
+        onTimeout: () => throw TimeoutException(
+          'Opening SFTP subsystem timed out',
+          _sftpOpenTimeout,
+        ),
+      );
       _isConnected = true;
       return true;
     } catch (e) {
       debugPrint('SFTP Connection Error: $e');
       _sshClient?.close();
       _sshClient = null;
+      _sftpClient = null;
       _isConnected = false;
+      return false;
+    }
+  }
+
+  void _onTransportClosed(SSHClient client, [Object? error]) {
+    // Ignore a stale client replaced by a reconnect
+    if (!identical(client, _sshClient)) return;
+    debugPrint('[SFTP] Connection closed${error != null ? ': $error' : ''}');
+    _isConnected = false;
+  }
+
+  /// Cheap round trip (SSH_FXP_REALPATH ".") proving the server still
+  /// answers. Returns false on any error or after [timeout]; never throws.
+  Future<bool> ping({Duration timeout = const Duration(seconds: 5)}) async {
+    final sftp = _sftpClient;
+    if (!isConnected || sftp == null) return false;
+    try {
+      await sftp.absolute('.').timeout(timeout);
+      return true;
+    } catch (e) {
+      debugPrint('[SFTP] Health check failed: $e');
       return false;
     }
   }
@@ -113,6 +171,7 @@ class SFTPService {
       return true;
     } catch (e) {
       debugPrint('SFTP Create Directory Error: $e');
+      if (!isConnected) rethrow;
       return false;
     }
   }
@@ -136,6 +195,7 @@ class SFTPService {
       return true;
     } catch (e) {
       debugPrint('SFTP Create File Error: $e');
+      if (!isConnected) rethrow;
       return false;
     }
   }
@@ -151,6 +211,7 @@ class SFTPService {
       return true;
     } catch (e) {
       debugPrint('SFTP Rename Error: $e');
+      if (!isConnected) rethrow;
       return false;
     }
   }
@@ -166,6 +227,8 @@ class SFTPService {
       return true;
     } catch (e) {
       debugPrint('SFTP Delete File Error: $e');
+      lastDeleteError = e.toString();
+      if (!isConnected) rethrow;
       return false;
     }
   }
@@ -181,6 +244,8 @@ class SFTPService {
       return true;
     } catch (e) {
       debugPrint('SFTP Delete Directory Error: $e');
+      lastDeleteError = e.toString();
+      if (!isConnected) rethrow;
       return false;
     }
   }
@@ -307,32 +372,86 @@ class SFTPService {
   /// Copy a file on the server with `cp` over SSH, so no data passes
   /// through the device. Returns false if the server refuses command
   /// execution (e.g. SFTP-only accounts) so the caller can fall back.
+  ///
+  /// No overall timeout (copying a big file can take minutes); instead a
+  /// watchdog probes the connection every [_copyProbeInterval] and aborts
+  /// with a "Connection lost" error if the server stops answering, so a
+  /// dead link never leaves the caller waiting forever.
   Future<bool> copyFileOnServer(String sourcePath, String destPath) async {
-    if (!_isConnected || _sshClient == null) {
+    final client = _sshClient;
+    final sftp = _sftpClient;
+    if (!isConnected || client == null || sftp == null) {
       throw Exception('Not connected to SFTP server');
     }
 
+    final lost = Completer<void>();
+    var probing = false;
+    final watchdog = Timer.periodic(_copyProbeInterval, (_) async {
+      if (probing || lost.isCompleted) return;
+      probing = true;
+      final alive = !client.isClosed &&
+          await sftp
+              .absolute('.')
+              .timeout(_copyProbeTimeout)
+              .then((_) => true, onError: (_) => false);
+      probing = false;
+      if (!alive && !lost.isCompleted) {
+        lost.completeError(
+          const SocketException('Connection lost during server copy'),
+        );
+      }
+    });
+    // Also fail fast when the transport closes outright
+    client.done.then(
+      (_) {
+        if (!lost.isCompleted) {
+          lost.completeError(const SocketException('Connection closed'));
+        }
+      },
+      onError: (_) {
+        if (!lost.isCompleted) {
+          lost.completeError(const SocketException('Connection closed'));
+        }
+      },
+    );
+
+    Future<T> guarded<T>(Future<T> f) {
+      f.ignore();
+      return Future.any([f, lost.future.then<T>((_) => throw StateError(''))]);
+    }
+
     try {
-      final session = await _sshClient!.execute(
-        'cp -- ${_shellQuote(sourcePath)} ${_shellQuote(destPath)}',
+      final session = await guarded(
+        client.execute(
+          'cp -- ${_shellQuote(sourcePath)} ${_shellQuote(destPath)}',
+        ),
       );
       final stderr = StringBuffer();
       session.stdout.drain<void>();
       session.stderr.listen((d) => stderr.write(String.fromCharCodes(d)));
-      await session.done;
+      await guarded(session.done);
 
       if (session.exitCode == 0) return true;
       if (session.exitCode == null) {
         // Server sent no exit status; verify by comparing sizes
-        final src = await _sftpClient!.stat(sourcePath);
-        final dst = await _sftpClient!.stat(destPath);
+        final src = await guarded(sftp.stat(sourcePath));
+        final dst = await guarded(sftp.stat(destPath));
         return src.size != null && src.size == dst.size;
       }
       debugPrint('[SFTP] Server copy failed (${session.exitCode}): $stderr');
       return false;
     } catch (e) {
+      // A dead connection must reach ConnectionManager so it reconnects;
+      // anything else (exec refused, cp missing) means "can't copy here".
+      if (lost.isCompleted || !isConnected) {
+        debugPrint('[SFTP] Server copy aborted, connection lost: $e');
+        rethrow;
+      }
       debugPrint('[SFTP] Server copy unavailable: $e');
       return false;
+    } finally {
+      watchdog.cancel();
+      if (!lost.isCompleted) lost.complete();
     }
   }
 
@@ -435,6 +554,7 @@ class SFTPService {
       return stat.size;
     } catch (e) {
       debugPrint('SFTP Get File Size Error: $e');
+      if (!isConnected) rethrow;
       return null;
     }
   }
@@ -449,6 +569,7 @@ class SFTPService {
       await _sftpClient!.stat(path);
       return true;
     } catch (e) {
+      if (!isConnected) rethrow;
       return false;
     }
   }

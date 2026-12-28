@@ -17,12 +17,15 @@ class MainActivity : FlutterFragmentActivity() {
         // Index finished downloads so Gallery / Files app can see them
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.ftpclient/media")
             .setMethodCallHandler { call, result ->
-                if (call.method == "scanFile") {
-                    val path = call.argument<String>("path")!!
-                    MediaScannerConnection.scanFile(this, arrayOf(path), null, null)
-                    result.success(null)
-                } else {
-                    result.notImplemented()
+                when (call.method) {
+                    "scanFile" -> {
+                        val path = call.argument<String>("path")!!
+                        MediaScannerConnection.scanFile(this, arrayOf(path), null, null)
+                        result.success(null)
+                    }
+                    // Storage rules differ by version (scoped storage from 30)
+                    "sdkInt" -> result.success(android.os.Build.VERSION.SDK_INT)
+                    else -> result.notImplemented()
                 }
             }
     }
