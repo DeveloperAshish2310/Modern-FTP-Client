@@ -9,6 +9,7 @@ import '../../models/connection_model.dart';
 import '../../providers/connection_provider.dart';
 import '../../services/server_monitor.dart';
 import '../../services/ssh_service.dart';
+import '../tour/app_tour.dart';
 import '../widgets/server_widgets.dart';
 import '../widgets/trigger_widgets.dart';
 import 'add_connection_screen.dart';
@@ -30,6 +31,20 @@ class ServerOverviewScreen extends StatefulWidget {
 class _ServerOverviewScreenState extends State<ServerOverviewScreen> {
   late ConnectionModel _connection = widget.connection;
   late ServerMonitor _monitor = ServerMonitor(_connection);
+
+  // Guided tour targets
+  final GlobalKey _statusKey = GlobalKey();
+  final GlobalKey _gaugesKey = GlobalKey();
+  final GlobalKey _infoKey = GlobalKey();
+  final GlobalKey _filesKey = GlobalKey();
+  final GlobalKey _terminalKey = GlobalKey();
+  final GlobalKey _toolsKey = GlobalKey();
+  final GlobalKey _triggersKey = GlobalKey();
+  final GlobalKey _editKey = GlobalKey();
+  final GlobalKey _refreshKey = GlobalKey();
+
+  /// The first-time tour is started once, after stats first load
+  bool _tourRequested = false;
 
   @override
   void initState() {
@@ -80,6 +95,157 @@ class _ServerOverviewScreenState extends State<ServerOverviewScreen> {
     });
   }
 
+  /// Starts the first-time tour once the server answered with stats.
+  void _maybeStartTour(ServerMonitor monitor) {
+    if (_tourRequested) return;
+    if (monitor.connecting || monitor.error != null || monitor.stats == null) {
+      return;
+    }
+    _tourRequested = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      ScreenTour.maybeShow(
+        context: context,
+        screenId: 'server_overview',
+        stepsBuilder: _tourSteps,
+      );
+    });
+  }
+
+  void _replayTour() {
+    ScreenTour.maybeShow(
+      context: context,
+      screenId: 'server_overview',
+      stepsBuilder: _tourSteps,
+      force: true,
+    );
+  }
+
+  /// Returns [key] if its widget is fully on screen, otherwise null so the
+  /// step is shown as a centered card (the list may need scrolling).
+  GlobalKey? _ifVisible(GlobalKey key) {
+    final ctx = key.currentContext;
+    if (ctx == null) return null;
+    final box = ctx.findRenderObject();
+    if (box is! RenderBox || !box.hasSize || !box.attached) return null;
+    final mq = MediaQuery.of(context);
+    final top = box.localToGlobal(Offset.zero).dy;
+    final bottom = top + box.size.height;
+    return top >= 0 && bottom <= mq.size.height - mq.padding.bottom
+        ? key
+        : null;
+  }
+
+  /// True if [key]'s widget would need scrolling to be seen.
+  bool _offScreen(GlobalKey key) => _ifVisible(key) == null;
+
+  List<AppTourStep> _tourSteps() {
+    final toolsHidden = _offScreen(_toolsKey);
+    final triggersHidden = _offScreen(_triggersKey);
+    String scrollHint(bool hidden) =>
+        hidden ? ' Scroll down to find it.' : '';
+    return [
+      AppTourStep(
+        title: 'Your server dashboard',
+        text:
+            'This screen shows your Linux server (${_connection.name}). '
+            'You can see its health, open files, use a terminal and '
+            'control it. Let us look at each part.',
+        icon: Icons.dns,
+      ),
+      AppTourStep(
+        key: _ifVisible(_statusKey),
+        title: 'Connection status',
+        text:
+            'Green "Connected" means the app is talking to the server. '
+            'Uptime is how long the server has been running since the '
+            'last restart.',
+        icon: Icons.wifi_tethering,
+      ),
+      AppTourStep(
+        key: _ifVisible(_gaugesKey),
+        title: 'CPU, RAM and Storage',
+        text:
+            'CPU = how busy the processor is. RAM = memory in use. '
+            'Storage = how full the main disk is. These numbers update '
+            'live every few seconds.',
+        icon: Icons.donut_large,
+      ),
+      AppTourStep(
+        key: _ifVisible(_infoKey),
+        title: 'System info',
+        text:
+            'OS, kernel and CPU model of the server. Load shows the '
+            'average work for the last 1, 5 and 15 minutes. Network shows '
+            'download (↓) and upload (↑) speed right now.',
+        icon: Icons.info_outline,
+      ),
+      AppTourStep(
+        key: _ifVisible(_filesKey),
+        title: 'File Manager',
+        text:
+            'Browse, upload, download, edit, rename and delete files on '
+            'the server over SFTP.',
+        icon: Icons.folder,
+        align: ContentAlign.top,
+      ),
+      AppTourStep(
+        key: _ifVisible(_terminalKey),
+        title: 'Terminal',
+        text:
+            'Open a real SSH command line to type Linux commands, like on '
+            'a computer.',
+        icon: Icons.terminal,
+        align: ContentAlign.top,
+      ),
+      AppTourStep(
+        key: toolsHidden ? null : _toolsKey,
+        title: 'Tools',
+        text:
+            'Docker: see and start/stop containers (needs Docker on the '
+            'server). Processes: see what is running and stop it. '
+            'Services: start/stop systemd services. Power: reboot or shut '
+            'down - the app always asks you to confirm first. Some actions '
+            'need admin rights; the app uses sudo with your saved '
+            'password.${scrollHint(toolsHidden)}',
+        icon: Icons.build_outlined,
+        align: ContentAlign.top,
+      ),
+      AppTourStep(
+        key: triggersHidden ? null : _triggersKey,
+        title: 'Triggers',
+        text:
+            'A trigger is a saved command you run with one tap, for example '
+            '"restart nginx". Tap "Add Trigger" to make one, then tap the '
+            'play button to run it.${scrollHint(triggersHidden)}',
+        icon: Icons.bolt,
+        align: ContentAlign.top,
+      ),
+      AppTourStep(
+        key: _editKey,
+        title: 'Edit connection',
+        text:
+            'Change the host, port, user name, password or SSH key. The '
+            'app reconnects with the new details.',
+        icon: Icons.edit,
+      ),
+      AppTourStep(
+        key: _refreshKey,
+        title: 'Reconnect',
+        text:
+            'If the stats stop or the server was restarted, tap here to '
+            'connect again. You can also pull the screen down to refresh.',
+        icon: Icons.refresh,
+      ),
+      const AppTourStep(
+        title: 'All set!',
+        text:
+            'Tap the ? button at the top any time to see this guide again.',
+        icon: Icons.check_circle_outline,
+      ),
+    ];
+  }
+
   @override
   Widget build(BuildContext context) {
     return ChangeNotifierProvider.value(
@@ -96,12 +262,15 @@ class _ServerOverviewScreenState extends State<ServerOverviewScreen> {
             ],
           ),
           actions: [
+            TourHelpButton(onPressed: _replayTour),
             IconButton(
+              key: _editKey,
               icon: const Icon(Icons.edit),
               tooltip: 'Edit',
               onPressed: _edit,
             ),
             IconButton(
+              key: _refreshKey,
               icon: const Icon(Icons.refresh),
               tooltip: 'Reconnect',
               onPressed: () => _monitor.reconnect(),
@@ -109,25 +278,37 @@ class _ServerOverviewScreenState extends State<ServerOverviewScreen> {
           ],
         ),
         body: Consumer<ServerMonitor>(
-          builder: (context, monitor, _) => RefreshIndicator(
-            onRefresh: monitor.reconnect,
-            child: ListView(
-              padding: const EdgeInsets.all(16),
-              children: [
-                _buildStatusRow(monitor),
-                const SizedBox(height: 12),
-                _buildGauges(monitor),
-                const SizedBox(height: 12),
-                _buildInfoCard(monitor),
-                const SizedBox(height: 12),
-                _buildActions(),
-                const SizedBox(height: 20),
-                _buildTools(monitor),
-                const SizedBox(height: 12),
-                TriggerListSection(connection: _connection, ssh: monitor.ssh),
-              ],
-            ),
-          ),
+          builder: (context, monitor, _) {
+            _maybeStartTour(monitor);
+            return RefreshIndicator(
+              onRefresh: monitor.reconnect,
+              child: ListView(
+                padding: const EdgeInsets.all(16),
+                children: [
+                  KeyedSubtree(
+                    key: _statusKey,
+                    child: _buildStatusRow(monitor),
+                  ),
+                  const SizedBox(height: 12),
+                  KeyedSubtree(key: _gaugesKey, child: _buildGauges(monitor)),
+                  const SizedBox(height: 12),
+                  KeyedSubtree(key: _infoKey, child: _buildInfoCard(monitor)),
+                  const SizedBox(height: 12),
+                  _buildActions(),
+                  const SizedBox(height: 20),
+                  KeyedSubtree(key: _toolsKey, child: _buildTools(monitor)),
+                  const SizedBox(height: 12),
+                  KeyedSubtree(
+                    key: _triggersKey,
+                    child: TriggerListSection(
+                      connection: _connection,
+                      ssh: monitor.ssh,
+                    ),
+                  ),
+                ],
+              ),
+            );
+          },
         ),
       ),
     );
@@ -280,6 +461,7 @@ class _ServerOverviewScreenState extends State<ServerOverviewScreen> {
       children: [
         Expanded(
           child: ElevatedButton.icon(
+            key: _filesKey,
             icon: const Icon(Icons.folder),
             label: const Text('File Manager'),
             onPressed: _openFiles,
@@ -288,6 +470,7 @@ class _ServerOverviewScreenState extends State<ServerOverviewScreen> {
         const SizedBox(width: 12),
         Expanded(
           child: OutlinedButton.icon(
+            key: _terminalKey,
             icon: const Icon(Icons.terminal),
             label: const Text('Terminal'),
             style: OutlinedButton.styleFrom(

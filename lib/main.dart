@@ -10,6 +10,7 @@ import 'providers/theme_provider.dart';
 import 'providers/connection_provider.dart';
 import 'core/utils/permission_helper.dart';
 import 'services/transfer_service.dart';
+import 'services/review_service.dart';
 import 'ui/screens/dashboard_screen.dart';
 import 'ui/screens/splash_screen.dart';
 
@@ -64,6 +65,16 @@ class _AppGateState extends State<_AppGate> {
     super.initState();
   }
 
+  /// Records this launch and, after a short delay (so it doesn't fight the
+  /// dashboard / app tour), shows the rate-us dialog if the rules allow it.
+  /// See [ReviewService] for the rules.
+  Future<void> _scheduleReviewPrompt() async {
+    await ReviewService.recordLaunch();
+    await Future.delayed(const Duration(seconds: 4));
+    if (!mounted) return;
+    await ReviewService.maybePromptForReview(context);
+  }
+
   void _onSplashComplete() {
     if (!mounted) return;
     setState(() => _showSplash = false);
@@ -84,6 +95,7 @@ class _AppGateState extends State<_AppGate> {
         await PermissionHelper.requestStoragePermission(context);
         await PermissionHelper.requestNotificationPermission();
         TransferService().resumeInterrupted();
+        _scheduleReviewPrompt();
       }
       return;
     }
@@ -118,6 +130,7 @@ class _AppGateState extends State<_AppGate> {
         await PermissionHelper.requestStoragePermission(context);
         await PermissionHelper.requestNotificationPermission();
         TransferService().resumeInterrupted();
+        _scheduleReviewPrompt();
       } else {
         setState(() {
           _isChecking = false;

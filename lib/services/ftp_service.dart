@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:ftpconnect/ftpconnect.dart';
@@ -10,8 +11,47 @@ class FTPService {
   ConnectionModel? _connection;
   bool _isConnected = false;
 
+  /// Why the last delete failed (raw error text), for user messages.
+  String? lastDeleteError;
+
   bool get isConnected => _isConnected;
   ConnectionModel? get connection => _connection;
+
+  /// Errors meaning the control connection is gone (ftpconnect waits 30s
+  /// for a reply, then throws "Timeout reached..."). Once seen the service
+  /// is marked disconnected so ConnectionManager reconnects.
+  static bool _isConnectionError(Object e) {
+    final msg = e.toString();
+    return e is SocketException ||
+        e is TimeoutException ||
+        msg.contains('Timeout reached') ||
+        msg.contains('SocketException') ||
+        msg.contains('Broken pipe') ||
+        msg.contains('Connection reset') ||
+        msg.contains('Connection closed');
+  }
+
+  /// Mark the connection dead if [e] is a connection error; returns
+  /// whether it was, so callers that normally swallow errors rethrow.
+  bool _markIfConnectionError(Object e) {
+    if (!_isConnectionError(e)) return false;
+    _isConnected = false;
+    return true;
+  }
+
+  /// Cheap NOOP round trip proving the control connection still answers.
+  /// Returns false on any error or after [timeout]; never throws.
+  Future<bool> ping({Duration timeout = const Duration(seconds: 5)}) async {
+    final ftp = _ftpConnect;
+    if (!_isConnected || ftp == null) return false;
+    try {
+      final reply = await ftp.sendCustomCommand('NOOP').timeout(timeout);
+      return reply.isSuccessCode();
+    } catch (e) {
+      debugPrint('FTP Health check failed: $e');
+      return false;
+    }
+  }
 
   /// Connect to FTP/FTPS server
   Future<bool> connect(ConnectionModel connection) async {
@@ -52,7 +92,9 @@ class FTPService {
   Future<void> disconnect() async {
     try {
       if (_ftpConnect != null && _isConnected) {
-        await _ftpConnect!.disconnect();
+        // QUIT waits up to 30s for a reply on a dead link; don't let that
+        // stall a reconnect
+        await _ftpConnect!.disconnect().timeout(const Duration(seconds: 3));
       }
     } catch (e) {
       debugPrint('FTP Disconnect Error: $e');
@@ -70,7 +112,11 @@ class FTPService {
     }
 
     try {
-      await _ftpConnect!.changeDirectory(path);
+      // CWD reports failure via its return value, not an exception;
+      // ignoring it would silently list the previous folder instead
+      if (!await _ftpConnect!.changeDirectory(path)) {
+        throw Exception('Folder not found or not accessible: $path');
+      }
       final dirContents = await _ftpConnect!.listDirectoryContent();
 
       List<FileItemModel> items = [];
@@ -91,6 +137,7 @@ class FTPService {
       return items;
     } catch (e) {
       debugPrint('FTP List Directory Error: $e');
+      _markIfConnectionError(e);
       throw Exception('Failed to list directory: $e');
     }
   }
@@ -107,6 +154,7 @@ class FTPService {
       return result;
     } catch (e) {
       debugPrint('FTP Create Directory Error: $e');
+      if (_markIfConnectionError(e)) rethrow;
       return false;
     }
   }
@@ -123,16 +171,16 @@ class FTPService {
       final tempFile = File('${tempDir.path}/$name');
       await tempFile.create();
 
-      await _ftpConnect!.changeDirectory(path);
-      final result = await _ftpConnect!.uploadFile(tempFile);
-
-      // Clean up temp file
-      await tempFile.delete();
-      await tempDir.delete();
-
-      return result;
+      try {
+        if (!await _ftpConnect!.changeDirectory(path)) return false;
+        return await _ftpConnect!.uploadFile(tempFile, sRemoteName: name);
+      } finally {
+        // Clean up temp file
+        await tempDir.delete(recursive: true);
+      }
     } catch (e) {
       debugPrint('FTP Create File Error: $e');
+      if (_markIfConnectionError(e)) rethrow;
       return false;
     }
   }
@@ -148,6 +196,7 @@ class FTPService {
       return result;
     } catch (e) {
       debugPrint('FTP Rename Error: $e');
+      if (_markIfConnectionError(e)) rethrow;
       return false;
     }
   }
@@ -163,6 +212,8 @@ class FTPService {
       return result;
     } catch (e) {
       debugPrint('FTP Delete File Error: $e');
+      lastDeleteError = e.toString();
+      if (_markIfConnectionError(e)) rethrow;
       return false;
     }
   }
@@ -178,6 +229,8 @@ class FTPService {
       return result;
     } catch (e) {
       debugPrint('FTP Delete Directory Error: $e');
+      lastDeleteError = e.toString();
+      if (_markIfConnectionError(e)) rethrow;
       return false;
     }
   }
@@ -209,7 +262,9 @@ class FTPService {
           : remotePath;
 
       // Navigate to the correct directory first
-      await _ftpConnect!.changeDirectory(dir);
+      if (!await _ftpConnect!.changeDirectory(dir)) {
+        throw Exception('Remote folder not found: $dir');
+      }
 
       final result = await _ftpConnect!.downloadFile(
         fileName,
@@ -231,6 +286,7 @@ class FTPService {
       }
     } catch (e) {
       debugPrint('FTP Download Error: $e');
+      _markIfConnectionError(e);
       throw Exception('Download failed: $e');
     }
   }
@@ -256,10 +312,22 @@ class FTPService {
       final lastSlash = remotePath.lastIndexOf('/');
       final dir = lastSlash > 0 ? remotePath.substring(0, lastSlash) : '/';
 
-      await _ftpConnect!.changeDirectory(dir);
+      final fileName = remotePath.substring(lastSlash + 1);
+      if (fileName.isEmpty) {
+        throw Exception('Invalid remote path: $remotePath');
+      }
 
+      // CWD failure is a return value; without this check the file would
+      // silently land in whatever folder was current
+      if (!await _ftpConnect!.changeDirectory(dir)) {
+        throw Exception('Remote folder not found: $dir');
+      }
+
+      // Store under the name from remotePath (ftpconnect would otherwise
+      // use the local file's name, wrong for renamed/temp uploads)
       final result = await _ftpConnect!.uploadFile(
         localFile,
+        sRemoteName: fileName,
         onProgress: onProgress == null
             ? null
             : (_, sent, total) => onProgress(sent, total),
@@ -267,6 +335,7 @@ class FTPService {
       return result;
     } catch (e) {
       debugPrint('FTP Upload Error: $e');
+      _markIfConnectionError(e);
       throw Exception('Upload failed: $e');
     }
   }
@@ -285,23 +354,58 @@ class FTPService {
     }
   }
 
-  /// Check if path exists
+  /// Check if a file or directory exists at [path].
+  ///
+  /// ftpconnect's changeDirectory returns false instead of throwing, and
+  /// sizeFile swallows every error, so neither can be used naively.
+  ///  1. SIZE: reply 213 means a file exists.
+  ///  2. CWD into it: success means a directory exists (working directory
+  ///     restored afterwards).
+  ///  3. If the server doesn't support SIZE (500/502/504), list the parent
+  ///     folder and look for the name.
   Future<bool> exists(String path) async {
-    if (!_isConnected || _ftpConnect == null) {
+    final ftp = _ftpConnect;
+    if (!_isConnected || ftp == null) {
       throw Exception('Not connected to FTP server');
     }
 
     try {
-      // Try to change directory or get file size
-      await _ftpConnect!.changeDirectory(path);
-      return true;
-    } catch (e) {
+      final sizeReply = await ftp.sendCustomCommand('SIZE $path');
+      if (sizeReply.code == 213) return true;
+      final sizeUnsupported = const [500, 501, 502, 504].contains(
+        sizeReply.code,
+      );
+
+      String? previous;
       try {
-        await _ftpConnect!.sizeFile(path);
-        return true;
-      } catch (e2) {
-        return false;
+        previous = await ftp.currentDirectory();
+      } catch (e) {
+        if (_markIfConnectionError(e)) rethrow;
       }
+      if (await ftp.changeDirectory(path)) {
+        if (previous != null) await ftp.changeDirectory(previous);
+        return true;
+      }
+      if (!sizeUnsupported) return false;
+
+      // Fallback for servers without SIZE: look for the name in the parent
+      final trimmed = path.endsWith('/') && path.length > 1
+          ? path.substring(0, path.length - 1)
+          : path;
+      final slash = trimmed.lastIndexOf('/');
+      final parent = slash > 0 ? trimmed.substring(0, slash) : '/';
+      final name = trimmed.substring(slash + 1);
+      if (name.isEmpty || !await ftp.changeDirectory(parent)) return false;
+      try {
+        final entries = await ftp.listDirectoryContent();
+        return entries.any((e) => e.name == name);
+      } finally {
+        if (previous != null) await ftp.changeDirectory(previous);
+      }
+    } catch (e) {
+      debugPrint('FTP Exists Error: $e');
+      if (_markIfConnectionError(e)) rethrow;
+      return false;
     }
   }
 }

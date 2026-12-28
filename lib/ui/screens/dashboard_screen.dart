@@ -4,6 +4,7 @@ import '../../providers/connection_provider.dart';
 import '../../models/connection_model.dart';
 import '../../core/utils/page_transitions.dart';
 import '../widgets/shimmer_loading.dart';
+import '../tour/app_tour.dart';
 import 'add_connection_screen.dart';
 import 'file_browser_screen.dart';
 import 'server_overview_screen.dart';
@@ -20,6 +21,20 @@ class DashboardScreen extends StatefulWidget {
 class _DashboardScreenState extends State<DashboardScreen> {
   String _searchQuery = '';
 
+  // Guided tour targets
+  final GlobalKey _transfersKey = GlobalKey();
+  final GlobalKey _settingsKey = GlobalKey();
+  final GlobalKey _searchKey = GlobalKey();
+  final GlobalKey _fabKey = GlobalKey();
+  final GlobalKey _firstCardKey = GlobalKey();
+  final GlobalKey _emptyStateKey = GlobalKey();
+
+  /// True while the tour is checking prefs or on screen (prevents doubles)
+  bool _tourBusy = false;
+
+  /// Set once connections have loaded and the first check was scheduled
+  bool _initialTourCheckScheduled = false;
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -27,6 +42,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
         title: const Text('FTP Client'),
         actions: [
           IconButton(
+            key: _transfersKey,
             icon: const Icon(Icons.swap_vert),
             tooltip: 'Transfers',
             onPressed: () => Navigator.push(
@@ -35,11 +51,15 @@ class _DashboardScreenState extends State<DashboardScreen> {
             ),
           ),
           IconButton(
+            key: _settingsKey,
             icon: const Icon(Icons.settings),
+            tooltip: 'Settings',
+            // Settings can reset the tour flag ("Replay app tour"), so
+            // re-check it once the user comes back.
             onPressed: () => Navigator.push(
               context,
               FadeScalePageRoute(page: const SettingsScreen()),
-            ),
+            ).then((_) => _maybeShowTour()),
           ),
         ],
       ),
@@ -48,6 +68,13 @@ class _DashboardScreenState extends State<DashboardScreen> {
           if (connectionProvider.isLoading) {
             return ListView(
               children: List.generate(5, (_) => const ConnectionCardSkeleton()),
+            );
+          }
+
+          if (!_initialTourCheckScheduled) {
+            _initialTourCheckScheduled = true;
+            WidgetsBinding.instance.addPostFrameCallback(
+              (_) => _maybeShowTour(),
             );
           }
 
@@ -62,6 +89,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
               Padding(
                 padding: const EdgeInsets.all(16),
                 child: TextField(
+                  key: _searchKey,
                   decoration: InputDecoration(
                     hintText: 'Search connections...',
                     prefixIcon: const Icon(Icons.search),
@@ -85,6 +113,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 child: filteredFavorites.isEmpty && filteredNonFavorites.isEmpty
                     ? Center(
                         child: Column(
+                          key: _emptyStateKey,
+                          mainAxisSize: MainAxisSize.min,
                           mainAxisAlignment: MainAxisAlignment.center,
                           children: [
                             Icon(
@@ -126,7 +156,13 @@ class _DashboardScreenState extends State<DashboardScreen> {
                               ),
                             ),
                             ...filteredFavorites.map(
-                              (conn) => _buildConnectionCard(context, conn),
+                              (conn) => _buildConnectionCard(
+                                context,
+                                conn,
+                                key: conn == filteredFavorites.first
+                                    ? _firstCardKey
+                                    : null,
+                              ),
                             ),
                             const SizedBox(height: 24),
                           ],
@@ -139,7 +175,14 @@ class _DashboardScreenState extends State<DashboardScreen> {
                               ),
                             ),
                             ...filteredNonFavorites.map(
-                              (conn) => _buildConnectionCard(context, conn),
+                              (conn) => _buildConnectionCard(
+                                context,
+                                conn,
+                                key: filteredFavorites.isEmpty &&
+                                        conn == filteredNonFavorites.first
+                                    ? _firstCardKey
+                                    : null,
+                              ),
                             ),
                           ],
                         ],
@@ -150,6 +193,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
         },
       ),
       floatingActionButton: FloatingActionButton(
+        key: _fabKey,
+        tooltip: 'Add connection',
         onPressed: () {
           Navigator.push(
             context,
@@ -159,6 +204,124 @@ class _DashboardScreenState extends State<DashboardScreen> {
         child: const Icon(Icons.add),
       ),
     );
+  }
+
+  /// Shows the guided tour if it was never finished/skipped (or was reset
+  /// from Settings). Safe to call repeatedly: it only runs when connections
+  /// are loaded, the Dashboard is the visible route and no tour is active.
+  Future<void> _maybeShowTour({int attempt = 0}) async {
+    if (_tourBusy || !mounted) return;
+    _tourBusy = true;
+    var shown = false;
+    try {
+      if (await AppTour.isDone()) return;
+      if (!mounted) return;
+
+      final provider = Provider.of<ConnectionProvider>(context, listen: false);
+      final route = ModalRoute.of(context);
+      if (provider.isLoading || (route != null && !route.isCurrent)) {
+        // Something else is on top (dialog, lock, still loading): retry a
+        // few times, then give up until the next trigger.
+        if (attempt < 5) {
+          Future.delayed(
+            const Duration(seconds: 1),
+            () => _maybeShowTour(attempt: attempt + 1),
+          );
+        }
+        return;
+      }
+
+      // Let route transitions / layout settle before measuring targets.
+      await Future.delayed(const Duration(milliseconds: 400));
+      if (!mounted) return;
+
+      final tour = showAppTour(
+        context: context,
+        steps: _tourSteps(),
+        onClosed: () {
+          _tourBusy = false;
+          AppTour.markDone();
+        },
+      );
+      shown = tour != null;
+    } finally {
+      if (!shown) _tourBusy = false;
+    }
+  }
+
+  List<AppTourStep> _tourSteps() {
+    final hasCards = _firstCardKey.currentContext != null;
+    return [
+      const AppTourStep(
+        title: 'Welcome to FTP Client',
+        text:
+            'Manage your FTP, FTPS and SFTP servers right from your phone. '
+            'Here is a quick tour of the main features.',
+        icon: Icons.waving_hand_outlined,
+      ),
+      if (hasCards)
+        AppTourStep(
+          key: _firstCardKey,
+          title: 'Your connections',
+          text:
+              'Tap a connection to open it. Use the star to pin it to '
+              'Favorites, and the menu (⋮) to edit or delete it.',
+          icon: Icons.dns_outlined,
+        )
+      else
+        AppTourStep(
+          key: _emptyStateKey,
+          title: 'Your servers live here',
+          text:
+              'Saved connections appear in this list. Tap one to connect, '
+              'star it to keep it in Favorites.',
+          icon: Icons.dns_outlined,
+        ),
+      AppTourStep(
+        key: _fabKey,
+        title: 'Add a server',
+        text:
+            'Tap + to add an FTP, FTPS or SFTP server. Passwords and SSH '
+            'keys are supported, and you can test the connection first.',
+        icon: Icons.add_circle_outline,
+        align: ContentAlign.top,
+        shape: ShapeLightFocus.Circle,
+      ),
+      AppTourStep(
+        key: _searchKey,
+        title: 'Find servers fast',
+        text: 'Search your connections by name, host or username.',
+        icon: Icons.search,
+      ),
+      AppTourStep(
+        key: _transfersKey,
+        title: 'Transfer manager',
+        text:
+            'Follow uploads and downloads with live progress and cancel '
+            'them anytime. Interrupted downloads resume automatically.',
+        icon: Icons.swap_vert,
+        shape: ShapeLightFocus.Circle,
+      ),
+      AppTourStep(
+        key: _settingsKey,
+        title: 'Settings',
+        text:
+            'Dark mode, accent colors, app lock, default ports and '
+            'timeouts, plus encrypted backup to export and import your '
+            'connections.',
+        icon: Icons.settings_outlined,
+        shape: ShapeLightFocus.Circle,
+      ),
+      const AppTourStep(
+        title: 'Inside a connection',
+        text:
+            'In the file browser, long-press a file to download, edit, '
+            'rename, delete or extract a zip. SFTP servers also open a server dashboard '
+            'with live CPU/RAM/storage, an SSH terminal, Docker, processes, '
+            'services and one-tap command triggers.',
+        icon: Icons.tips_and_updates_outlined,
+      ),
+    ];
   }
 
   List<ConnectionModel> _filterConnections(List<ConnectionModel> connections) {
@@ -174,14 +337,16 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   Widget _buildConnectionCard(
     BuildContext context,
-    ConnectionModel connection,
-  ) {
+    ConnectionModel connection, {
+    Key? key,
+  }) {
     final connectionProvider = Provider.of<ConnectionProvider>(
       context,
       listen: false,
     );
 
     return Card(
+      key: key,
       margin: const EdgeInsets.only(bottom: 12),
       child: ListTile(
         onTap: () => _handleConnect(context, connection),

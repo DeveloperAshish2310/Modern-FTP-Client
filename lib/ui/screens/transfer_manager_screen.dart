@@ -5,6 +5,7 @@ import 'package:open_filex/open_filex.dart';
 import '../../core/database/database_helper.dart';
 import '../../models/transfer_model.dart';
 import '../../services/transfer_service.dart';
+import '../tour/app_tour.dart';
 
 class TransferManagerScreen extends StatefulWidget {
   const TransferManagerScreen({super.key});
@@ -21,6 +22,14 @@ class _TransferManagerScreenState extends State<TransferManagerScreen>
 
   List<TransferModel> _history = [];
   bool _isLoading = true;
+
+  // Guided tour targets
+  final GlobalKey _activeTabKey = GlobalKey();
+  final GlobalKey _historyTabKey = GlobalKey();
+  final GlobalKey _clearKey = GlobalKey();
+  final GlobalKey _firstActiveKey = GlobalKey();
+  final GlobalKey _cancelKey = GlobalKey();
+  bool _tourScheduled = false;
 
   @override
   void initState() {
@@ -84,7 +93,81 @@ class _TransferManagerScreenState extends State<TransferManagerScreen>
       _history = rows.map((r) => TransferModel.fromMap(r)).toList();
       _isLoading = false;
     });
+    if (!_tourScheduled) {
+      _tourScheduled = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) => _showTour());
+    }
   }
+
+  // ================= GUIDED TOUR =================
+  void _showTour({bool force = false}) {
+    if (!mounted) return;
+    ScreenTour.maybeShow(
+      context: context,
+      screenId: 'transfers',
+      stepsBuilder: _tourSteps,
+      force: force,
+    );
+  }
+
+  List<AppTourStep> _tourSteps() => [
+    const AppTourStep(
+      title: 'Your transfers',
+      text:
+          'This screen shows every download and upload. You can watch '
+          'files that are moving now and look back at older ones.',
+      icon: Icons.swap_vert,
+    ),
+    AppTourStep(
+      key: _activeTabKey,
+      title: 'Active',
+      text:
+          'Files that are downloading or uploading right now. The number '
+          'shows how many are running.',
+      icon: Icons.sync,
+    ),
+    AppTourStep(
+      key: _firstActiveKey,
+      title: 'A running transfer',
+      text:
+          'Each card shows the file name, size done, speed and a progress '
+          'bar with the percent.',
+      icon: Icons.download,
+    ),
+    AppTourStep(
+      key: _cancelKey,
+      title: 'Cancel',
+      text: 'Tap the red X to stop this transfer.',
+      icon: Icons.cancel,
+      shape: ShapeLightFocus.Circle,
+    ),
+    AppTourStep(
+      key: _historyTabKey,
+      title: 'History',
+      text:
+          'Finished, failed and cancelled transfers are kept here. Tap a '
+          'finished download to open it. Failed or cancelled ones have a '
+          'Retry button (you must be connected to the server). Pull down '
+          'to refresh.',
+      icon: Icons.history,
+    ),
+    AppTourStep(
+      key: _clearKey,
+      title: 'Clear history',
+      text:
+          'Removes all history records. Your files are not deleted, only '
+          'the list.',
+      icon: Icons.delete_sweep,
+      shape: ShapeLightFocus.Circle,
+    ),
+    const AppTourStep(
+      title: 'All set!',
+      text:
+          'Transfers keep running while you browse other screens. Tap the ? '
+          'button any time to see this guide again.',
+      icon: Icons.check_circle,
+    ),
+  ];
 
   Future<void> _clearHistory() async {
     final confirmed = await showDialog<bool>(
@@ -120,8 +203,10 @@ class _TransferManagerScreenState extends State<TransferManagerScreen>
       appBar: AppBar(
         title: const Text('Transfers'),
         actions: [
+          TourHelpButton(onPressed: () => _showTour(force: true)),
           if (_history.isNotEmpty)
             IconButton(
+              key: _clearKey,
               icon: const Icon(Icons.delete_sweep),
               tooltip: 'Clear History',
               onPressed: _clearHistory,
@@ -131,9 +216,10 @@ class _TransferManagerScreenState extends State<TransferManagerScreen>
           controller: _tabController,
           tabs: [
             Tab(
+              key: _activeTabKey,
               text: active.isNotEmpty ? 'Active (${active.length})' : 'Active',
             ),
-            Tab(text: 'History (${_history.length})'),
+            Tab(key: _historyTabKey, text: 'History (${_history.length})'),
           ],
         ),
       ),
@@ -172,15 +258,17 @@ class _TransferManagerScreenState extends State<TransferManagerScreen>
     return ListView.builder(
       itemCount: active.length,
       padding: const EdgeInsets.symmetric(vertical: 4),
-      itemBuilder: (context, index) => _buildActiveTile(active[index]),
+      itemBuilder: (context, index) =>
+          _buildActiveTile(active[index], first: index == 0),
     );
   }
 
-  Widget _buildActiveTile(ActiveTransfer transfer) {
+  Widget _buildActiveTile(ActiveTransfer transfer, {bool first = false}) {
     final isDownload = transfer.type == TransferType.download;
     final pct = (transfer.progress * 100).round();
 
     return Card(
+      key: first ? _firstActiveKey : null,
       margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
       child: Padding(
         padding: const EdgeInsets.all(12),
@@ -224,6 +312,7 @@ class _TransferManagerScreenState extends State<TransferManagerScreen>
                 ),
                 // Cancel button
                 IconButton(
+                  key: first ? _cancelKey : null,
                   icon: const Icon(Icons.cancel, color: Colors.red, size: 22),
                   onPressed: () => _transferService.cancelTransfer(transfer.id),
                   tooltip: 'Cancel',

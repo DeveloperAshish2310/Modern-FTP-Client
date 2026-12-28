@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.3.0] - 2026-12-28
+
+### Added
+- Guided app tour on first launch that highlights the main features (replay it any time from Settings → Support)
+- Extract zip files on the server: SFTP extracts directly on the server (unzip, bsdtar or python3); FTP/FTPS and servers without those tools download, unpack on the phone and upload the contents
+- "Rate us on Google Play" in Settings, and an occasional friendly review prompt
+
+### Fixed
+- SFTP folders loading forever after the app was in the background: dead connections are now detected, operations time out, and the app reconnects automatically when you return
+- Connecting no longer hangs if the server stops responding during login
+- FTP: dropped connections are detected and reconnected instead of operations silently failing
+
 ## [1.2.0] - 2026-12-01
 
 ### Added

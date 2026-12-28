@@ -18,9 +18,10 @@ import '../models/connection_model.dart';
 Future<SSHClient> openSshClient(ConnectionModel connection) async {
   const maxAttempts = 3;
   for (var attempt = 1; ; attempt++) {
+    SSHSocket? socket;
     SSHClient? client;
     try {
-      final socket = await SSHSocket.connect(
+      socket = await SSHSocket.connect(
         connection.host,
         connection.port,
         timeout: const Duration(seconds: 30),
@@ -30,31 +31,64 @@ Future<SSHClient> openSshClient(ConnectionModel connection) async {
       if (keyPath != null && keyPath.isNotEmpty) {
         final keyFile = File(keyPath);
         if (!await keyFile.exists()) {
-          socket.close();
           throw Exception('SSH key file not found');
         }
         client = SSHClient(
           socket,
           username: connection.username,
           identities: [...SSHKeyPair.fromPem(await keyFile.readAsString())],
+          keepAliveInterval: sshKeepAliveInterval,
         );
       } else {
         client = SSHClient(
           socket,
           username: connection.username,
           onPasswordRequest: () => connection.password ?? '',
+          keepAliveInterval: sshKeepAliveInterval,
         );
       }
 
-      await client.authenticated;
+      // A server (or a half-open link) that never finishes the handshake
+      // would otherwise leave the caller waiting forever.
+      await client.authenticated.timeout(
+        sshAuthTimeout,
+        onTimeout: () => throw TimeoutException(
+          'SSH handshake/authentication timed out',
+          sshAuthTimeout,
+        ),
+      );
       return client;
     } on SSHAuthAbortError {
-      client?.close();
+      _closeQuietly(client, socket);
       if (attempt >= maxAttempts) rethrow;
       debugPrint('SSH handshake dropped (attempt $attempt), retrying...');
       await Future.delayed(Duration(milliseconds: 500 * attempt));
+    } catch (_) {
+      // Wrong credentials, bad key, timeout...: never leak the socket
+      _closeQuietly(client, socket);
+      rethrow;
     }
   }
+}
+
+/// Interval for SSH keep-alive pings. dartssh2 defaults to 10s; 15s keeps
+/// NAT/firewall mappings alive (most drop idle TCP after 30–300s) without
+/// waking the radio too often. Note dartssh2's ping has no timeout, so
+/// keep-alives alone do not detect a silently dead (half-open) link; the
+/// per-operation timeouts and resume health check in ConnectionManager do.
+const Duration sshKeepAliveInterval = Duration(seconds: 15);
+
+/// Upper bound for key exchange + authentication after the TCP connect.
+const Duration sshAuthTimeout = Duration(seconds: 30);
+
+void _closeQuietly(SSHClient? client, SSHSocket? socket) {
+  try {
+    if (client != null) {
+      client.close();
+    } else {
+      socket?.destroy();
+    }
+  } catch (_) {}
 }
 
 /// Quote [s] for a POSIX shell
