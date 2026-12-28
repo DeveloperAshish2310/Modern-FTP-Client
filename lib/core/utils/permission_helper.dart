@@ -1,111 +1,81 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:permission_handler/permission_handler.dart';
 
-/// Shows a permission explanation dialog and requests storage permission.
-/// Returns true if permission is granted.
+/// Storage and notification permissions.
+///
+/// Downloads go to the public Download/ folder. From Android 11 (API 30) an
+/// app may create files there without any permission, so the restricted
+/// "All files access" permission isn't needed. Android 10 and older still
+/// need the regular storage permission.
 class PermissionHelper {
+  static const _channel = MethodChannel('com.ftpclient/media');
+  static int? _sdkInt;
+
+  static Future<int> _androidSdk() async {
+    return _sdkInt ??= await _channel.invokeMethod<int>('sdkInt') ?? 30;
+  }
+
+  /// True when saving to Download/ is allowed (asking on Android 10 and
+  /// older). Shows a message if the user denies it.
   static Future<bool> requestStoragePermission(BuildContext context) async {
     if (!Platform.isAndroid) return true;
+    if (await _androidSdk() >= 30) return true;
 
-    // Check if already granted
-    var status = await Permission.manageExternalStorage.status;
+    var status = await Permission.storage.status;
+    if (status.isGranted) return true;
+    status = await Permission.storage.request();
     if (status.isGranted) return true;
 
-    // Show explanation dialog FIRST
-    final shouldRequest = await showDialog<bool>(
-      context: context,
-      barrierDismissible: false,
-      builder: (ctx) => AlertDialog(
-        icon: const Icon(Icons.folder_open, size: 48, color: Colors.blue),
-        title: const Text('Storage Access Required'),
-        content: const Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'FTP Client needs storage access to:',
-              style: TextStyle(fontWeight: FontWeight.bold),
-            ),
-            SizedBox(height: 12),
-            Row(
-              children: [
-                Icon(Icons.download, size: 20),
-                SizedBox(width: 8),
-                Expanded(child: Text('Download files from servers')),
-              ],
-            ),
-            SizedBox(height: 6),
-            Row(
-              children: [
-                Icon(Icons.upload, size: 20),
-                SizedBox(width: 8),
-                Expanded(child: Text('Upload files to servers')),
-              ],
-            ),
-            SizedBox(height: 6),
-            Row(
-              children: [
-                Icon(Icons.save, size: 20),
-                SizedBox(width: 8),
-                Expanded(child: Text('Save files to your Downloads folder')),
-              ],
-            ),
-            SizedBox(height: 16),
-            Text(
-              'Without this permission, file transfers will not work.',
-              style: TextStyle(color: Colors.orange, fontSize: 12),
-            ),
-          ],
-        ),
-        actions: [
-          ElevatedButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            style: ElevatedButton.styleFrom(
-              minimumSize: const Size(double.infinity, 44),
-            ),
-            child: const Text('Grant Permission'),
-          ),
-        ],
-      ),
-    );
-
-    if (shouldRequest != true) return false;
-
-    // Now request the permission
-    status = await Permission.manageExternalStorage.request();
-    if (status.isGranted) return true;
-
-    // If denied, try opening app settings
-    if (status.isPermanentlyDenied) {
-      final openSettings = await showDialog<bool>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text('Permission Denied'),
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
           content: const Text(
-            'Storage permission was denied. Please enable "All files access" in app settings.\n\n'
-            'Settings → Apps → FTP Client → Permissions → Files and media → Allow management of all files',
+            'Storage permission is needed to save downloads.',
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('Later'),
-            ),
-            ElevatedButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('Open Settings'),
-            ),
-          ],
+          action: status.isPermanentlyDenied
+              ? const SnackBarAction(
+                  label: 'SETTINGS',
+                  onPressed: openAppSettings,
+                )
+              : null,
         ),
       );
-      if (openSettings == true) {
-        await openAppSettings();
+    }
+    return false;
+  }
+
+  /// [path], or a numbered variant ("name (1).ext") when [path] can't be
+  /// written. Without all-files access, files in Download/ left by another
+  /// app (or an earlier install of this one) are read-only to us.
+  static Future<String> writablePath(String path) async {
+    if (await _canWrite(path)) return path;
+    final dot = path.lastIndexOf('.');
+    final slash = path.lastIndexOf('/');
+    final hasExt = dot > slash + 1;
+    final base = hasExt ? path.substring(0, dot) : path;
+    final ext = hasExt ? path.substring(dot) : '';
+    for (var i = 1; i < 1000; i++) {
+      final candidate = '$base ($i)$ext';
+      if (!await File(candidate).exists() && await _canWrite(candidate)) {
+        return candidate;
       }
     }
+    return path;
+  }
 
-    // Re-check after settings
-    status = await Permission.manageExternalStorage.status;
-    return status.isGranted;
+  static Future<bool> _canWrite(String path) async {
+    try {
+      final file = File(path);
+      await file.parent.create(recursive: true);
+      // Append mode creates the file if missing without truncating it
+      final raf = await file.open(mode: FileMode.append);
+      await raf.close();
+      return true;
+    } on FileSystemException {
+      return false;
+    }
   }
 
   /// Request notification permission (Android 13+ / API 33+)
